@@ -185,7 +185,7 @@ The left **Mode** selector and the right-pane heading use the same small labels.
 | Username | User-name field in the add/edit form. |
 | Password | Password field in the add/edit form. |
 | Roles | Roles field in the add/edit form. |
-| Read Only Public | Option meaning the user's own database is readable publicly but editable only by that user or admins. |
+| Public read | Option meaning the user's own database is readable anonymously; the user is always an admin/member and can edit it. |
 | Cancel | Closes the user form without saving. |
 
 ### Settings mode
@@ -288,7 +288,7 @@ Right-pane buttons are contextual: only commands for the current mode are shown.
 | `--table` / `-t` | MySQL table name for migration. |
 | `--action` / `-a` | Generic action name. |
 | `--roles` | Comma-separated CouchDB roles. |
-| `--readonly` | Read-only/public-read-only flag. |
+| `--public-read` / `--readonly` | Grants anonymous read access to the created user's per-user database. |
 | `--yes` | Non-interactive confirmation flag. |
 | `all_design` | Saves design docs from one database. |
 | `all_server_design` | Saves design docs from all non-system databases. |
