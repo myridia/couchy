@@ -1,3 +1,5 @@
+Agent7: read Agents7.md first.
+
 # AGENTS.md — couchy
 
 ## What this is
@@ -36,6 +38,16 @@ cargo build --release
 - Left panel has a mode selector above the Connections list.
 - Central panel and command pane render from AppMode.
 
+## User provisioning
+- Creating or editing a user always provisions their per-user database
+  `userdb-<lowercase hex of username>` after the `_users` write.
+- Provisioning creates the database if `couch_peruser` has not (admin `PUT`),
+  installs `_design/auth` with a `validate_doc_update` guard, then sets
+  `_security`: the user is always in `admins.names`; `members.names` is `[user]`
+  for a private database, or empty when "Public read" / `--public-read` is set.
+- "Public read" means anonymous read plus owner/admin writes; it is not a
+  server-wide setting.
+
 ## Top menu
 - File / Edit / View / Tools / Settings / Help. View switches modes and toggles the log panel.
 
@@ -56,6 +68,11 @@ cargo build --release
 - Command pane has a Dbs section with "List Dbs" and "Dbs Info".
 - "Load DB info" (database list header) and "Dbs Info" fetch details on demand.
 - "Check public access" runs the per-database public check separately.
+- Create Doc shows a structured key/value editor plus a "Paste full JSON" box:
+  "Load JSON" parses the box into the document and clears it, "Upload file" (and
+  File → "Upload JSON to editor…") loads a `.json` file into the box, "Clear"
+  empties it. Save uses the current tree and, if the box is non-empty, the pasted
+  JSON instead; Save is applied after the editors render so the latest edit is kept.
 
 ## Workflows
 - `.github/workflows/control.yml` is the single entry point, modelled on `github/ct`.

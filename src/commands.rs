@@ -52,6 +52,19 @@ fn db_path(db: &str) -> String {
     db.replace('/', "%2F")
 }
 
+fn encode_user_name(name: &str) -> String {
+    let mut out = String::new();
+    for b in name.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 fn auth(req: reqwest::RequestBuilder, user: &str, password: &str) -> reqwest::RequestBuilder {
     if !user.is_empty() || !password.is_empty() {
         req.basic_auth(user, Some(password))
@@ -281,6 +294,53 @@ pub async fn list_docs(
         })
         .collect();
     Ok(out)
+}
+
+pub async fn list_docs_page(
+    config: &AppConfig,
+    db: &str,
+    prefix: &str,
+    limit: usize,
+) -> Result<(Vec<(String, String)>, Option<u64>, bool), String> {
+    let b = base(config);
+    let http = reqwest::Client::new();
+    let mut path = format!("/{}/_all_docs?limit={}", db_path(db), limit + 1);
+    if !prefix.is_empty() {
+        let start = Value::String(prefix.to_string()).to_string();
+        let end = Value::String(format!("{prefix}\u{fff0}")).to_string();
+        path.push_str(&format!(
+            "&startkey={}&endkey={}",
+            encode_user_name(&start),
+            encode_user_name(&end)
+        ));
+    }
+    let (status, parsed, body) = get_json(&http, &b, &config.user, &config.password, &path).await;
+    if !(200..300).contains(&status) {
+        let snippet: String = body.chars().take(200).collect();
+        return Err(format!("[{status}] {snippet}"));
+    }
+    let parsed = parsed.ok_or_else(|| "Unexpected response".to_string())?;
+    let total = parsed.get("total_rows").and_then(|v| v.as_u64());
+    let mut docs: Vec<(String, String)> = parsed
+        .get("rows")
+        .and_then(|r| r.as_array())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let id = row.get("id").and_then(|i| i.as_str())?.to_string();
+                    let rev = row
+                        .pointer("/value/rev")
+                        .and_then(|r| r.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    Some((id, rev))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let more = docs.len() > limit;
+    docs.truncate(limit);
+    Ok((docs, total, more))
 }
 
 pub async fn get_doc(config: &AppConfig, db: &str, id: &str) -> Result<Value, String> {
@@ -610,7 +670,7 @@ pub async fn save_user(
         })
     };
     let b = base(config);
-    let path = format!("/_users/org.couchdb.user:{name}");
+    let path = format!("/_users/org.couchdb.user:{}", encode_user_name(name));
     let body = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
     let (status, body) = send_json(&reqwest::Client::new(), reqwest::Method::PUT, &b, &config.user, &config.password, &path, &body).await;
     if (200..300).contains(&status) {
@@ -623,7 +683,7 @@ pub async fn save_user(
 
 pub async fn delete_user(config: &AppConfig, id: &str, rev: &str) -> Result<String, String> {
     let b = base(config);
-    let path = format!("/_users/{id}?rev={rev}");
+    let path = format!("/_users/{}?rev={rev}", encode_user_name(id));
     let http = reqwest::Client::new();
     let req = auth(http.delete(format!("{b}{path}")), &config.user, &config.password);
     match req.send().await {
@@ -643,8 +703,32 @@ pub async fn delete_user(config: &AppConfig, id: &str, rev: &str) -> Result<Stri
 
 pub async fn check_readonly_db(config: &AppConfig, db: &str) -> Result<bool, String> {
     let b = base(config);
-    let path = format!("/{}/_design/auth", db_path(db));
     let http = reqwest::Client::new();
+    let spath = format!("/{}/_security", db_path(db));
+    let (status, parsed, _body) =
+        get_json(&http, &b, &config.user, &config.password, &spath).await;
+    if status == 404 {
+        return Ok(false);
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("GET {spath} failed [{status}]"));
+    }
+    let public = parsed
+        .as_ref()
+        .map(|v| {
+            let empty = |key: &str| {
+                v.pointer(&format!("/members/{key}"))
+                    .and_then(|x| x.as_array())
+                    .map(|a| a.is_empty())
+                    .unwrap_or(true)
+            };
+            empty("names") && empty("roles")
+        })
+        .unwrap_or(false);
+    if !public {
+        return Ok(false);
+    }
+    let path = format!("/{}/_design/auth", db_path(db));
     let (status, parsed, _body) = get_json(&http, &b, &config.user, &config.password, &path).await;
     if status == 404 {
         return Ok(false);
@@ -851,11 +935,12 @@ async fn fetch_rev(
         .and_then(|v| v.get("_rev").and_then(|r| r.as_str()).map(|s| s.to_string()))
 }
 
-pub async fn setup_readonly_db(
+pub async fn provision_user_db(
     host: String,
     user: String,
     password: String,
     name: String,
+    public_read: bool,
 ) -> Vec<String> {
     let mut logs = Vec::new();
     let base = host.trim_end_matches('/').to_string();
@@ -863,9 +948,52 @@ pub async fn setup_readonly_db(
     let db = format!("userdb-{hex}");
     let http = reqwest::Client::new();
 
+    let dbpath = format!("/{db}");
+    let mut exists = false;
+    for _ in 0..6 {
+        let (status, _parsed, _body) =
+            get_json(&http, &base, &user, &password, &dbpath).await;
+        if (200..300).contains(&status) {
+            exists = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    if !exists {
+        logs.push(format!("PUT {dbpath}"));
+        let (status, body) = send_json(
+            &http,
+            reqwest::Method::PUT,
+            &base,
+            &user,
+            &password,
+            &dbpath,
+            "{}",
+        )
+        .await;
+        let snippet: String = body.chars().take(200).collect();
+        logs.push(format!("  {db} [{status}] {snippet}"));
+        if !(200..300).contains(&status) && status != 412 {
+            return logs;
+        }
+        for _ in 0..20 {
+            let (status, _parsed, _body) =
+                get_json(&http, &base, &user, &password, &dbpath).await;
+            if (200..300).contains(&status) {
+                exists = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        if !exists {
+            logs.push(format!("{db}: not available"));
+            return logs;
+        }
+    }
+
     let js_name = name.replace('\\', "\\\\").replace('\'', "\\'");
     let validate = format!(
-        "function(newDoc, oldDoc, userCtx) {{ if (userCtx.roles.indexOf('admin') !== -1) {{ return; }} if (userCtx.name === '{js_name}') {{ return; }} throw ({{ forbidden: 'Only the user or admins may edit the database' }}); }}"
+        "function(newDoc, oldDoc, userCtx) {{ if (userCtx.roles.indexOf('_admin') !== -1) {{ return; }} if (userCtx.name === '{js_name}') {{ return; }} throw ({{ forbidden: 'Only the user or admins may edit the database' }}); }}"
     );
 
     let dpath = format!("/{db}/_design/auth");
@@ -893,13 +1021,15 @@ pub async fn setup_readonly_db(
     logs.push(format!("  {db}/_design/auth [{status}] {snippet}"));
 
     let spath = format!("/{db}/_security");
-    let mut sec = serde_json::json!({
-        "admins": { "names": [], "roles": [] },
-        "members": { "names": [], "roles": [] },
+    let members = if public_read {
+        serde_json::json!({ "names": [], "roles": [] })
+    } else {
+        serde_json::json!({ "names": [name], "roles": [] })
+    };
+    let sec = serde_json::json!({
+        "admins": { "names": [name], "roles": [] },
+        "members": members,
     });
-    if let Some(rev) = fetch_rev(&http, &base, &user, &password, &spath).await {
-        sec["_rev"] = Value::String(rev);
-    }
     let sbody = serde_json::to_string(&sec).unwrap_or_else(|_| sec.to_string());
     logs.push(format!("PUT {spath}"));
     let (status, body) = send_json(

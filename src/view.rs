@@ -75,7 +75,6 @@ pub async fn delete_orphans(config: &AppConfig, args: Args) -> Result<(), Box<dy
     println!("value:: {}", args.value);
     println!("db: {}", args.db);
     println!("user: {}", &config.user);
-    println!("pass:{}", &config.password);
     println!("xxxxxxxxxxxxxxxxxxxxxxxxxxxx");
 
     let client = Client::new(&args.master, &config.user, &config.password)?;
@@ -125,7 +124,6 @@ pub async fn delete_by_key(config: &AppConfig, args: Args) -> Result<(), Box<dyn
     println!("db: {}", args.db);
     println!("host:{}", &config.host);
     println!("user: {}", &config.user);
-    println!("pass:{}", &config.password);
     println!("xxxxxxxxxxxxxxxxxxxxxxxxxxxx");
 
     let client = Client::new(&config.host, &config.user, &config.password)?;

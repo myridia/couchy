@@ -34,8 +34,8 @@ pub struct Args {
     pub action: String,
     #[arg(long, default_value = "")]
     pub roles: String,
-    #[arg(long, default_value_t = false)]
-    pub readonly: bool,
+    #[arg(long, alias = "readonly", default_value_t = false)]
+    pub public_read: bool,
     #[arg(long, default_value_t = false)]
     pub yes: bool,
 }
